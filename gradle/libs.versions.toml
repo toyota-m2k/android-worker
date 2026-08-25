@@ -1,6 +1,6 @@
 [versions]
 #plugins
-agp = "9.3.1"
+agp = "9.3.2"
 
 coreKtx = "1.19.0"
 junit = "4.13.2"
@@ -11,10 +11,10 @@ material = "1.14.0"
 activity = "1.13.0"
 constraintlayout = "2.2.2"
 work = "2.11.2"
-androidLogger = "2.2.4"
-androidUtilities = "4.16.4"
-androidDialog = "7.2.2"
-androidBinding = "1.16.0"
+androidLogger = "2.3.2"
+androidUtilities = "4.17.1"
+androidDialog = "7.3.0"
+androidBinding = "1.16.1"
 
 [libraries]
 androidx-core-ktx = { group = "androidx.core", name = "core-ktx", version.ref = "coreKtx" }
