@@ -22,5 +22,7 @@ dependencyResolutionManagement {
 }
 
 rootProject.name = "android-worker"
-include(":app")
 include(":libWorker")
+if (System.getenv("JITPACK") == null) {
+    include(":app")
+}
