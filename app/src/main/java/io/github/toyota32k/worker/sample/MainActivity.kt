@@ -4,170 +4,158 @@ import android.Manifest
 import android.app.Application
 import android.os.Build
 import android.os.Bundle
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.viewModels
-import androidx.core.view.ViewCompat
-import androidx.core.view.WindowInsetsCompat
+import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawingPadding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.Button
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.darkColorScheme
+import androidx.compose.material3.lightColorScheme
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.unit.dp
 import androidx.lifecycle.AndroidViewModel
-import androidx.lifecycle.application
-import androidx.lifecycle.viewModelScope
-import io.github.toyota32k.binder.Binder
-import io.github.toyota32k.binder.command.LiteUnitCommand
-import io.github.toyota32k.binder.command.bindCommand
-import io.github.toyota32k.binder.editIntBinding
-import io.github.toyota32k.dialog.broker.UtPermissionBroker
-import io.github.toyota32k.dialog.mortal.UtMortalActivity
-import io.github.toyota32k.dialog.task.UtImmortalTask
-import io.github.toyota32k.dialog.task.createViewModel
-import io.github.toyota32k.dialog.task.withActivity
-import io.github.toyota32k.logger.UtLog
+import io.github.toyota32k.compose.dialog.UtComposeDialog
+import io.github.toyota32k.compose.dialog.UtComposeDialogHost
+import io.github.toyota32k.compose.dialog.UtComposeTask
+import io.github.toyota32k.compose.dialog.requestPermission
 import io.github.toyota32k.utils.worker.InProcForegroundWorker.Companion.inProcForegroundWorker
 import io.github.toyota32k.utils.worker.InProcWorker.Companion.inProcWorker
-import io.github.toyota32k.worker.sample.databinding.ActivityMainBinding
-import kotlinx.coroutines.delay
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
-import kotlinx.coroutines.flow.SharingStarted
-import kotlinx.coroutines.flow.map
-import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
-import kotlin.time.Duration.Companion.seconds
 
-class MainActivity : UtMortalActivity() {
+class MainActivity : ComponentActivity() {
     class MainViewModel(application: Application): AndroidViewModel(application) {
-        val durationInt = MutableStateFlow(60)
-        val duration = durationInt.map { it.seconds }.stateIn(viewModelScope, started = SharingStarted.Eagerly, initialValue = 60.seconds)
-        val busy = MutableStateFlow(false)
+        companion object {
+            // InProc の 2 つのデモは同じ名前にして、同時に実行されないようにする
+            private const val IN_PROC_TASK = "inProcWorkerDemo"
+        }
+        val durationText = MutableStateFlow("60")
+        private val duration: Long get() = (durationText.value.toLongOrNull() ?: 60L).coerceAtLeast(1L)
 
         fun inProcWorkerDemo() {
-            if (busy.value) return
-            busy.value = true
-            UtImmortalTask.launchTask("inProcWorkerDemo") {
-                try {
-                    val dialogViewModel = createViewModel<ProgressDialog.ProgressViewModel>()
-                    var cancelled = false
-                    immortalCoroutineScope.launch {
-                        showDialog(taskName) { ProgressDialog() }
-                        cancelled = true
+            UtComposeTask.launch(IN_PROC_TASK) {
+                withProgressDialog("InProcWorker") { vm ->
+                    inProcWorker(getApplication()) {
+                        runDemoWork(vm, duration)
                     }
-
-                    dialogViewModel.onCancel {
-                        dialogViewModel.closeDialog(false)
-                    }
-                    inProcWorker(getApplication<Application>().applicationContext) {
-                        fun progress(current: Long, total: Long) {
-                            dialogViewModel.setProgress(current, total)
-                        }
-                        for (i in 1..duration.value.inWholeSeconds) {
-                            delay(1000) // 1秒待機
-                            progress(i, duration.value.inWholeSeconds)
-                            if (cancelled) {
-                                break
-                            }
-                        }
-                        dialogViewModel.complete()
-                    }
-                } finally {
-                    busy.value = false
                 }
             }
         }
+
         fun inProcForegroundWorkerDemo() {
-            if (busy.value) return
-            busy.value = true
-
-            UtImmortalTask.launchTask("inProcWorkerDemo") {
-                withActivity<MainActivity,Unit> { activity->
-                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                        activity.permissionBroker.requestPermission(Manifest.permission.POST_NOTIFICATIONS)
+            UtComposeTask.launch(IN_PROC_TASK) {
+                requestNotificationPermission()
+                withProgressDialog("InProcForegroundWorker") { vm ->
+                    inProcForegroundWorker(getApplication(), "Foreground Worker", "Processing...", uploading = false) { sink ->
+                        runDemoWork(vm, duration) { completed, percent -> sink.progress(completed, percent) }
                     }
-                }
-                try {
-                    val dialogViewModel = createViewModel<ProgressDialog.ProgressViewModel>()
-                    var cancelled = false
-                    immortalCoroutineScope.launch {
-                        showDialog(taskName) { ProgressDialog() }
-                        cancelled = true
-                    }
-
-                    dialogViewModel.onCancel {
-                        dialogViewModel.closeDialog(false)
-                    }
-                    inProcForegroundWorker(getApplication<Application>().applicationContext, "Foreground Worker", "Processing...", uploading=false) { sink->
-                        fun progress(current: Long, total: Long) {
-                            val percent = dialogViewModel.setProgress(current, total)
-                            sink.progress(current==total, progressInPercent=percent)
-                        }
-                        for (i in 1..duration.value.inWholeSeconds) {
-                            delay(1000) // 1秒待機
-                            progress(i, duration.value.inWholeSeconds)
-                            if (cancelled) {
-                                break
-                            }
-                        }
-                        dialogViewModel.complete()
-                    }
-                } finally {
-                    busy.value = false
                 }
             }
         }
 
         fun utTaskWorkerDemo() {
-            DemoWorker.start(application.applicationContext, false, durationInt.value.toLong())
+            DemoWorker.start(getApplication(), false, duration)
         }
+
         fun utTaskWorkerInFgDemo() {
-            UtImmortalTask.launchTask("inProcWorkerDemo") {
-                withActivity<MainActivity, Unit> { activity ->
-                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                        activity.permissionBroker.requestPermission(Manifest.permission.POST_NOTIFICATIONS)
-                    }
+            UtComposeTask.launch("startForegroundDemo") {
+                requestNotificationPermission()
+                DemoWorker.start(getApplication(), true, duration)
+            }
+        }
+
+        /**
+         * 通知の権限を要求する。拒否されても、NotificationProcessor.permissionOption に従って続行する。
+         */
+        private suspend fun UtComposeTask.requestNotificationPermission() {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                requestPermission(Manifest.permission.POST_NOTIFICATIONS)
+            }
+        }
+
+        /**
+         * プログレスダイアログを表示しながら work を実行する。
+         * @param work true を返したら（最後まで終わったら）、Close ボタンが押されるのを待って閉じる。
+         */
+        private suspend fun UtComposeTask.withProgressDialog(message: String, work: suspend (ProgressDialog.ProgressViewModel) -> Boolean) = coroutineScope {
+            val vm = createViewModel<ProgressDialog.ProgressViewModel>()
+            vm.message.value = message
+            val dialog = ProgressDialog()
+            launch { showDialog(dialog) }
+            try {
+                if (work(vm)) {
+                    vm.awaitClose()
                 }
-                DemoWorker.start(application.applicationContext, true, durationInt.value.toLong())
+            } finally {
+                dialog.complete(UtComposeDialog.Status.NEGATIVE)
             }
         }
     }
 
-    override val logger = UtLog("WorkerDemo", null, this::class.java)
-    private lateinit var controls: ActivityMainBinding
-    private val binder = Binder()
     private val viewModel by viewModels<MainViewModel>()
-    private val permissionBroker = UtPermissionBroker(this)
 
     override fun onCreate(savedInstanceState: Bundle?) {
-        super.onCreate(savedInstanceState)
         enableEdgeToEdge()
-        controls = ActivityMainBinding.inflate(layoutInflater)
-        setContentView(controls.root)
-        ViewCompat.setOnApplyWindowInsetsListener(findViewById(R.id.main)) { v, insets ->
-            val systemBars = insets.getInsets(WindowInsetsCompat.Type.systemBars())
-            v.setPadding(systemBars.left, systemBars.top, systemBars.right, systemBars.bottom)
-            insets
+        super.onCreate(savedInstanceState)
+        setContent {
+            MaterialTheme(if (isSystemInDarkTheme()) darkColorScheme() else lightColorScheme()) {
+                Surface {
+                    // Worker（UtTaskWorker）やタスクが表示するダイアログは、このホストが描く
+                    UtComposeDialogHost {
+                        MainScreen(viewModel)
+                    }
+                }
+            }
         }
-        binder
-            .owner(this)
-            .editIntBinding(controls.durationInput, viewModel.durationInt)
-            .bindCommand(LiteUnitCommand(viewModel::inProcWorkerDemo), controls.inProcWorkerDemo)
-            .bindCommand(LiteUnitCommand(viewModel::inProcForegroundWorkerDemo), controls.inProcFgWorkerDemo)
-            .bindCommand(LiteUnitCommand(viewModel::utTaskWorkerDemo), controls.utTaskWorkerDemo)
-            .bindCommand(LiteUnitCommand(viewModel::utTaskWorkerInFgDemo), controls.utTaskWorkerFgDemo)
     }
+}
 
-//    override fun onResume() {
-//        super.onResume()
-//
-//        lifecycleScope.launch {
-//            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-//                if (permissionBroker.isPermitted(Manifest.permission.POST_NOTIFICATIONS)) {
-//                    logger.debug("permission already granted")
-//                } else {
-//                    logger.debug("requesting permission")
-//                    if (permissionBroker.requestPermission(Manifest.permission.POST_NOTIFICATIONS)) {
-//                        logger.debug("permission accepted")
-//                    } else {
-//                        logger.warn("permission denied")
-//                    }
-//                }
-//            }
-//        }
-//    }
+@Composable
+private fun MainScreen(viewModel: MainActivity.MainViewModel) {
+    val duration = viewModel.durationText.collectAsState().value
+    Column(
+        Modifier.fillMaxSize().verticalScroll(rememberScrollState()).safeDrawingPadding().padding(20.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+    ) {
+        OutlinedTextField(
+            value = duration,
+            onValueChange = { text -> viewModel.durationText.value = text.filter { it in '0'..'9' } },
+            label = { Text(stringResource(R.string.duration_title)) },
+            singleLine = true,
+            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+            modifier = Modifier.fillMaxWidth(),
+        )
+        Spacer(Modifier.height(30.dp))
+        DemoButton(stringResource(R.string.in_proc_worker_demo), viewModel::inProcWorkerDemo)
+        DemoButton(stringResource(R.string.in_proc_fg_worker_demo), viewModel::inProcForegroundWorkerDemo)
+        DemoButton(stringResource(R.string.ut_task_worker_demo), viewModel::utTaskWorkerDemo)
+        DemoButton(stringResource(R.string.ut_task_worker_fg_demo), viewModel::utTaskWorkerInFgDemo)
+    }
+}
+
+@Composable
+private fun DemoButton(label: String, onClick: () -> Unit) {
+    Button(onClick, Modifier.width(300.dp)) { Text(label) }
 }

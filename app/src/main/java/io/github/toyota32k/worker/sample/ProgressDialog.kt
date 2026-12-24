@@ -1,30 +1,40 @@
 package io.github.toyota32k.worker.sample
 
-import android.os.Bundle
-import android.view.View
-import io.github.toyota32k.binder.command.LiteUnitCommand
-import io.github.toyota32k.binder.command.ReliableCommand
-import io.github.toyota32k.binder.command.bindCommand
-import io.github.toyota32k.binder.progressBarBinding
-import io.github.toyota32k.binder.textBinding
-import io.github.toyota32k.dialog.UtDialogEx
-import io.github.toyota32k.dialog.task.UtDialogViewModel
-import io.github.toyota32k.dialog.task.getViewModel
-import io.github.toyota32k.utils.IDisposable
-import io.github.toyota32k.worker.sample.databinding.DialogProgressBinding
-import kotlinx.coroutines.MainScope
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.material3.Button
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.unit.dp
+import androidx.lifecycle.viewmodel.compose.viewModel
+import io.github.toyota32k.compose.dialog.UtComposeDialog
+import io.github.toyota32k.compose.dialog.UtComposeTaskViewModel
 import kotlinx.coroutines.flow.MutableStateFlow
-import kotlinx.coroutines.flow.map
-import kotlinx.coroutines.launch
+import kotlinx.coroutines.flow.first
 
-class ProgressDialog : UtDialogEx() {
-    class ProgressViewModel : UtDialogViewModel() {
+/**
+ * キャンセルボタン付きのプログレスダイアログ
+ */
+class ProgressDialog : UtComposeDialog() {
+    /**
+     * Worker（バックグラウンドスレッド）とダイアログ（メインスレッド）の両方から使う。
+     */
+    class ProgressViewModel : UtComposeTaskViewModel() {
+        val message = MutableStateFlow("")
         val progress = MutableStateFlow(0)
         val progressText = MutableStateFlow("")
         val completed = MutableStateFlow(false)
-        val message = MutableStateFlow("")
-        val cancelCommand = LiteUnitCommand()
-        val closeCommand = ReliableCommand<Boolean>()
+
+        private val closeRequested = MutableStateFlow(false)
+        private var cancelRequested = false
+        private var cancelCallback: (() -> Unit)? = null
 
         fun setProgress(current: Long, total: Long): Int {
             val percent = if (total <= 0L) 0 else (current * 100L / total).toInt().coerceIn(0, 100)
@@ -33,28 +43,43 @@ class ProgressDialog : UtDialogEx() {
             return percent
         }
 
+        /** 処理が終わったことを表示する（ボタンが Close に変わる） */
         fun complete() {
             setProgress(100, 100)
             completed.value = true
         }
 
-        fun closeDialog(positive:Boolean) {
-            MainScope().launch {
-                closeCommand.invoke(positive)
-            }
+        /** complete() のあと、Close ボタンが押されるのを待つ */
+        suspend fun awaitClose() {
+            closeRequested.first { it }
         }
 
-        fun onCancel(fn: () -> Unit): IDisposable {
-            return cancelCommand.bindForever {
-                fn()
+        /**
+         * キャンセルボタンが押されたときに呼ばれる関数を登録する。fn はメインスレッドで呼ばれる。
+         * 登録する前にボタンが押されていたら、すぐに呼ぶ。
+         */
+        fun onCancel(fn: () -> Unit) {
+            val requested = synchronized(this) {
+                cancelCallback = fn
+                cancelRequested
+            }
+            if (requested) fn()
+        }
+
+        /** ダイアログのボタンが押された */
+        internal fun onButtonClick() {
+            if (completed.value) {
+                closeRequested.value = true
+            } else {
+                synchronized(this) {
+                    cancelRequested = true
+                    cancelCallback
+                }?.invoke()
             }
         }
     }
-    private val viewModel by lazy { getViewModel<ProgressViewModel>() }
-    private lateinit var controls: DialogProgressBinding
 
-    override fun preCreateBodyView() {
-//        isDialog = false
+    init {
         gravityOption = GravityOption.CENTER
         noHeader = true
         noFooter = true
@@ -63,17 +88,21 @@ class ProgressDialog : UtDialogEx() {
         cancellable = false
     }
 
-    override fun createBodyView(savedInstanceState: Bundle?, inflater: IViewInflater): View {
-        controls = DialogProgressBinding.inflate(inflater.layoutInflater)
-        return controls.root.also { _->
-            binder
-                .textBinding(controls.message, viewModel.message)
-                .textBinding(controls.progressText, viewModel.progressText)
-                .textBinding(controls.cancelButton, viewModel.completed.map { if(it) "Close" else "Cancel" })
-                .progressBarBinding(controls.progressBar, viewModel.progress)
-                .bindCommand(viewModel.cancelCommand, controls.cancelButton)
-                .bindCommand(viewModel.closeCommand) { if(it) onPositive() else onNegative() }
+    @Composable
+    override fun Content() {
+        val vm = viewModel<ProgressViewModel>()
+        val message = vm.message.collectAsState().value
+        val progress = vm.progress.collectAsState().value
+        val progressText = vm.progressText.collectAsState().value
+        val completed = vm.completed.collectAsState().value
+
+        Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Text(message, style = MaterialTheme.typography.titleMedium)
+            LinearProgressIndicator(progress = { progress / 100f }, modifier = Modifier.fillMaxWidth())
+            Text(progressText, Modifier.align(Alignment.CenterHorizontally), style = MaterialTheme.typography.titleMedium)
+            Button(onClick = vm::onButtonClick, modifier = Modifier.align(Alignment.CenterHorizontally)) {
+                Text(stringResource(if (completed) R.string.close else R.string.cancel))
+            }
         }
     }
-
 }

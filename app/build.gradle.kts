@@ -2,13 +2,14 @@ import com.android.build.api.dsl.ApplicationExtension
 
 plugins {
     alias(libs.plugins.android.application)
+    alias(libs.plugins.kotlin.compose)
 }
 
 configure<ApplicationExtension> {
     namespace = "io.github.toyota32k.worker.sample"
     compileSdk {
-        version = release(37)
-        compileSdkMinor = 1
+        // Compose 1.13 は 37.1 以上を要求する。compileSdkMinor = 1 では 37.0 のままになるため minorApiLevel で指定する。
+        version = release(37) { minorApiLevel = 1 }
     }
 
     defaultConfig {
@@ -35,7 +36,7 @@ configure<ApplicationExtension> {
         targetCompatibility = JavaVersion.VERSION_21
     }
     buildFeatures {
-        viewBinding = true
+        compose = true
     }
 }
 
@@ -45,14 +46,11 @@ kotlin {
 
 dependencies {
     implementation(libs.androidx.core.ktx)
-    implementation(libs.androidx.appcompat)
-    implementation(libs.material)
-    implementation(libs.androidx.activity)
-    implementation(libs.androidx.constraintlayout)
+    implementation(platform(libs.androidx.compose.bom))
+    implementation(libs.androidx.compose.ui)
+    implementation(libs.androidx.compose.foundation)
+    implementation(libs.androidx.compose.material3)
     implementation(libs.android.logger)
-    implementation(libs.android.utilities)
-    implementation(libs.android.binding)
-    implementation(libs.android.dialog)
     implementation(project(":libWorker"))
 
     testImplementation(libs.junit)

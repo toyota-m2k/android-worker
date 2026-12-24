@@ -11,6 +11,7 @@ import androidx.work.OutOfQuotaPolicy
 import androidx.work.WorkInfo
 import androidx.work.WorkManager
 import androidx.work.WorkerParameters
+import io.github.toyota32k.logger.UtLog
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.mapNotNull
 import java.util.UUID
@@ -18,7 +19,7 @@ import kotlin.coroutines.cancellation.CancellationException
 
 class InProcForegroundWorker(context: Context, params: WorkerParameters) : CoroutineWorker(context, params)  {
     companion object {
-        val logger = UtTaskWorker.logger
+        val logger: UtLog = workerLogger
         interface IForegroundWorkerEntry {
             suspend fun execute(notificationSink: INotificationSink)
         }

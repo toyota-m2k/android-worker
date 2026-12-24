@@ -4,9 +4,10 @@ import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.content.Context
+import android.content.pm.PackageManager
 import android.os.Build
 import androidx.core.app.NotificationCompat
-import io.github.toyota32k.dialog.broker.UtPermissionBroker
+import androidx.core.content.ContextCompat
 
 class NotificationProcessor(
     val applicationContext: Context,
@@ -24,7 +25,7 @@ class NotificationProcessor(
         const val DEFAULT_DOWNLOAD_ICON:Int = android.R.drawable.stat_sys_download
         fun isPermitted(context: Context): Boolean {
             // Android 8.0 (API 26)以降は通知チャンネルが必要
-            return permissionOption== PermissionOption.IGNORE || Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU || UtPermissionBroker.isPermitted(context, android.Manifest.permission.POST_NOTIFICATIONS)
+            return permissionOption== PermissionOption.IGNORE || Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU || ContextCompat.checkSelfPermission(context, android.Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED
         }
     }
 

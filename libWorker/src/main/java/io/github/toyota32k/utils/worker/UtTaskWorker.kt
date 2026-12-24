@@ -1,10 +1,11 @@
 package io.github.toyota32k.utils.worker
 
+import android.app.Application
 import android.content.Context
 import android.content.pm.ServiceInfo
 import android.os.Build
 import androidx.annotation.MainThread
-import androidx.fragment.app.FragmentActivity
+import androidx.lifecycle.ViewModel
 import androidx.work.CoroutineWorker
 import androidx.work.Data
 import androidx.work.ForegroundInfo
@@ -13,34 +14,25 @@ import androidx.work.OutOfQuotaPolicy
 import androidx.work.WorkManager
 import androidx.work.WorkerParameters
 import androidx.work.workDataOf
-import io.github.toyota32k.dialog.IUtDialog
-import io.github.toyota32k.dialog.UtDialog
-import io.github.toyota32k.dialog.UtDialogOwner
-import io.github.toyota32k.dialog.mortal.UtMortalActivity
-import io.github.toyota32k.dialog.task.UtDialogViewModel
-import io.github.toyota32k.dialog.task.UtImmortalTask
-import io.github.toyota32k.dialog.task.IUtImmortalTask
-import io.github.toyota32k.dialog.task.UtImmortalTaskManager
-import io.github.toyota32k.dialog.task.getOwnerAsActivity
-import io.github.toyota32k.dialog.task.withActivity
+import io.github.toyota32k.compose.dialog.UtComposeDialog
+import io.github.toyota32k.compose.dialog.UtComposeTask
+import io.github.toyota32k.compose.dialog.UtComposeTaskManager
 import io.github.toyota32k.logger.UtLog
-import io.github.toyota32k.utils.FlowableEvent
-import io.github.toyota32k.utils.NamedMutex
-import kotlinx.coroutines.MainScope
-import kotlinx.coroutines.launch
+import kotlinx.coroutines.Job
 import java.util.UUID
 
 /**
- * UI（ダイアログ）が利用可能な（==UtImmortalTaskと連携する）Workerの基底クラス
+ * UI（ダイアログ）が利用可能な（==UtComposeTaskと連携する）Workerの基底クラス
  *
  *   - プロセスが再起動するとWorkerを再起動する。
  *   - doWork()からUI（ダイアログやメッセージボックス）を表示できる。
+ *   - UI を表示するには、Activity に UtComposeDialogHost を置いておく必要がある。
  *   - ただし、UI側からの監視はできないので、doWork()内で処理が完結する必要がある。
  *   - UI側からは、実行しているかどうかチェックもできないので、重複実装を禁止するなら doWork()にその手の実装を入れる必要がある。
  */
 abstract class UtTaskWorker(context: Context, params: WorkerParameters) : CoroutineWorker(context, params) {
     companion object {
-        val logger = UtLog("WK", UtImmortalTaskManager.logger, UtTaskWorker::class.java)
+        val logger: UtLog = workerLogger
 
         inline fun <reified T: CoroutineWorker> executeOneTimeWorker(context: Context, data: Data): UUID {
             val req = OneTimeWorkRequest.Builder(T::class.java)
@@ -49,6 +41,14 @@ abstract class UtTaskWorker(context: Context, params: WorkerParameters) : Corout
                 .build()
             WorkManager.getInstance(context).enqueue(req)
             return req.id
+        }
+    }
+
+    init {
+        // Activity より先に Worker が起動した場合（プロセス再起動後の再実行など）でも、
+        // タスク内で AndroidViewModel や文字列リソースを使えるようにしておく。
+        if (UtComposeTaskManager.application == null) {
+            UtComposeTaskManager.application = context.applicationContext as? Application
         }
     }
 
@@ -68,35 +68,31 @@ abstract class UtTaskWorker(context: Context, params: WorkerParameters) : Corout
     }
 
 
-    interface IModelessDialog<T:UtDialogViewModel> {
+    /**
+     * UtTaskWorker から操作するモードレスダイアログ
+     *
+     * [viewModel] は、close() が呼ばれるまで（ダイアログだけが先に閉じても）破棄されない。
+     */
+    interface IModelessDialog<T:ViewModel> {
         val taskName:String
         val viewModel:T
 
+        /**
+         * true（既定）の間は、close() より先にダイアログだけが閉じても、開き直す。
+         */
         @get:MainThread
         @set:MainThread
         var keepModelessDialog:Boolean
 
+        /**
+         * ダイアログを閉じて、タスクを終わらせる（終わるのは待たない）。
+         * どのスレッドから、何度呼んでもよい。2 回目以降は何もしない。
+         * [executeOn] を使わない場合は、例外やキャンセルのときも含めて、必ず呼び出すこと。
+         */
         fun close(positive:Boolean=false)
     }
 
-    class ModelessDialogInfo<T:UtDialogViewModel>(override val taskName:String): IModelessDialog<T> {
-        override lateinit var viewModel:T
-        var dialog:UtDialog? = null
-        override var keepModelessDialog:Boolean = true
-        override fun close(positive: Boolean) {
-            logger.debug("modeless dialog closing... (taskName=$taskName, positive=$positive)")
-            UtImmortalTask.launchTask("$taskName.close") {
-                withOwner {
-                    keepModelessDialog = false
-                    dialog?.complete(if (positive) IUtDialog.Status.POSITIVE else IUtDialog.Status.NEGATIVE)
-                    dialog = null
-                    logger.debug("modeless dialog closed. (taskName=$taskName, positive=$positive)")
-                }
-            }
-        }
-    }
-
-    inline fun <T:UtDialogViewModel> IModelessDialog<T>.executeOn(action: (T)->Unit) {
+    inline fun <T:ViewModel> IModelessDialog<T>.executeOn(action: (T)->Unit) {
         try {
             logger.debug("modeless dialog action starting... (taskName=$taskName)")
             action(viewModel)
@@ -104,71 +100,51 @@ abstract class UtTaskWorker(context: Context, params: WorkerParameters) : Corout
         } finally {
             close()
         }
-        return
     }
-
 
     /**
      * モードレスダイアログを表示する。（キャンセルボタン付きプログレスダイアログを想定）
-     * ビューモデルが初期化されて、ダイアログを表示(showDialog)される（直前）まで待機する。
+     * ビューモデルが作成されるまで待機する。ダイアログが実際に表示されるのは待たない。
+     * （UtComposeDialogHost を置いた Activity がなければ、前面に来たときに表示される。）
      * ダイアログの操作はViewModelを通して行う。
      *
+     * @param taskName      タスク名
+     * @param prepareDialog ダイアログを作る関数。メインスレッドで呼ばれる。開き直すたびに呼ばれるので、毎回新しいインスタンスを返すこと。
+     * @return 同じ名前のタスクが実行中なら null。（閉じるアニメーションの間は、まだ実行中とみなされる。）
      */
-    protected suspend inline fun <reified T: UtDialogViewModel> showModelessDialog(
+    protected suspend inline fun <reified T: ViewModel> showModelessDialog(
         taskName:String,
-        noinline prepareDialog:(UtDialogOwner)-> UtDialog
-        ):IModelessDialog<T>?
-    {
-        if (NamedMutex.isLocked(taskName)) {
-            return null
-        }
-        val event = FlowableEvent()
-        val info = ModelessDialogInfo<T>(taskName)
-        UtImmortalTask.launchTask(taskName) {
-            info.viewModel = UtDialogViewModel.create(T::class.java, this)
-            event.set()
-            var revive = 0
-            while (info.keepModelessDialog) {
-                // OSのタスク一覧からアプリを終了したとき、すべてのActivityが閉じた状態で、プロセスが残留することがある。
-                // Activityが閉じるときに、その配下にあるUtDialogも閉じるので、この状態でアプリ（Activity）を再起動すると、
-                // doWorkは再開（正確には継続実行）されても、モードレスダイアログは閉じたままになってしまう。
-                // この問題に対処するため、keepModelessDialog フラグを用意し、これが true なら、ダイアログを開き直すようにした。
-                // そのため、
-                logger.debug("modeless dialog is showing. (revive=$revive)")
-                try {
-                    showDialog(
-                        tag = this.taskName,
-                        ownerChooser = { _ ->
-                            if (!info.keepModelessDialog) throw IllegalStateException("modeless dialog is closed.")
-                            true
-                        },
-                        dialogSource = {
-                            prepareDialog(it).apply {
-                                info.dialog = this
-                            }
-                        }
-                    )
-                    revive++
-                } catch(e: Throwable) {
-                    resumeTask(taskName, false)
-                    break
-                }
-            }
-            logger.debug("modeless dialog closed.")
-        }
-        event.waitOne()
-        return info
-    }
+        noinline prepareDialog:()->UtComposeDialog
+        ):IModelessDialog<T>? = openModelessDialog(taskName, T::class.java, prepareDialog)
 
+    /**
+     * タスクを開始する（終わるのを待たない）。
+     * 同じ名前のタスクが実行中なら、何もしないで、実行中のタスクの Job を返す。
+     */
+    protected fun launchTask(taskName:String=this::class.java.name, callback:suspend UtComposeTask.()->Unit):Job = UtComposeTask.launch(taskName, block=callback)
 
-    protected fun launchTask(taskName:String=this::class.java.name, callback:suspend IUtImmortalTask.()->Unit) = UtImmortalTask.launchTask(taskName, callback)
-    protected suspend fun awaitTask(taskName:String=this::class.java.name, callback:suspend IUtImmortalTask.()->Unit) = UtImmortalTask.awaitTask(taskName, callback)
-    protected suspend fun awaitTaskCatching(taskName:String=this::class.java.name, callback:suspend IUtImmortalTask.()->Unit) = UtImmortalTask.awaitTaskCatching(taskName, callback)
-    protected suspend fun <T> awaitTaskResult(taskName:String=this::class.java.name, callback:suspend IUtImmortalTask.()->T):T = UtImmortalTask.awaitTaskResult<T>(taskName, callback)
-    protected suspend fun <T> safeAwaitTaskResult(defValue:T, taskName:String=this::class.java.name, callback:suspend IUtImmortalTask.()->T):T = UtImmortalTask.awaitTaskResultCatching<T>(taskName, defValue, callback)
-    protected suspend inline fun <reified T: FragmentActivity, R> withActivity(fn: (T)->R):R = UtImmortalTaskManager.mortalInstanceSource.withActivity<T,R>(fn)
-    protected suspend fun getMortalActivity(): UtMortalActivity = UtImmortalTaskManager.mortalInstanceSource.getOwnerAsActivity()
-    protected suspend inline fun <R> withMortalActivity(fn: (UtMortalActivity)->R):R = fn(getMortalActivity())
+    /**
+     * タスクを実行し、終わるのを待つ。タスクで発生した例外はスローする。
+     * 同じ名前のタスクが実行中なら UtTaskBusyException をスローする。
+     */
+    protected suspend fun awaitTask(taskName:String=this::class.java.name, callback:suspend UtComposeTask.()->Unit) = UtComposeTask.awaitResult(taskName, block=callback)
+
+    /**
+     * タスクを実行し、終わるのを待つ。タスクで発生した例外（同じ名前のタスクが実行中の場合を含む）はログに出力し、スローしない。
+     * ただし、呼び出し元（Worker）がキャンセルされた場合は CancellationException をスローする。
+     */
+    protected suspend fun awaitTaskCatching(taskName:String=this::class.java.name, callback:suspend UtComposeTask.()->Unit) = awaitTaskCatchingImpl(taskName, callback)
+
+    /**
+     * タスクを実行し、その結果を返す。例外については awaitTask() と同じ。
+     */
+    protected suspend fun <T> awaitTaskResult(taskName:String=this::class.java.name, callback:suspend UtComposeTask.()->T):T = UtComposeTask.awaitResult(taskName, block=callback)
+
+    /**
+     * タスクを実行し、その結果を返す。タスクで例外（同じ名前のタスクが実行中の場合を含む）が発生したら defValue を返す。
+     * ただし、呼び出し元（Worker）がキャンセルされた場合は CancellationException をスローする。
+     */
+    protected suspend fun <T> safeAwaitTaskResult(defValue:T, taskName:String=this::class.java.name, callback:suspend UtComposeTask.()->T):T = safeAwaitTaskResultImpl(defValue, taskName, callback)
 
     // endregion
 

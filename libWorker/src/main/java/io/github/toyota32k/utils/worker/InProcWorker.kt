@@ -24,11 +24,11 @@ import java.util.UUID
  *   コルーチンの `withContext()` を使って通信を行っている箇所を簡便に書き換える目的での利用を想定。
  *   Worker本来の「アプリが終了しても確実に実行される」特性を利用するなら、素直に CoroutineWorker を使う。
  *   Worker（doWork())からUI（ダイアログ/メッセージボックス）を表示したい場合は、
- *   CoroutineWorker に、UI(UtDialog/UtMessageBox)を表示する機能を追加した ForegroundWorker が利用できる。
+ *   CoroutineWorker に、UI(UtComposeDialog/メッセージボックス)を表示する機能を追加した UtTaskWorker が利用できる。
  */
 class InProcWorker(context: Context, params: WorkerParameters) : CoroutineWorker(context, params)  {
     companion object {
-        val logger = UtTaskWorker.logger
+        val logger: UtLog = workerLogger
 
         interface IWorkerEntry {
             suspend fun execute()
